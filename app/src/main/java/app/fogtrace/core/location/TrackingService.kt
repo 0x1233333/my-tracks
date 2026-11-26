@@ -1,0 +1,224 @@
+package app.fogtrace.core.location
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import app.fogtrace.FogTraceApp
+import app.fogtrace.MainActivity
+import app.fogtrace.core.database.TrackPointEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Clean foreground location service:
+ * - Requests GPS + Network updates
+ * - Filters every fix through [TrackFilter] (accuracy, jump/teleport gate, stationary jitter)
+ * - Stamps [FogEngine] and persists to Room
+ */
+class TrackingService : Service(), LocationListener {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var locationManager: LocationManager
+    private lateinit var filter: TrackFilter
+    private var flushCounter = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        filter = TrackFilter()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopTracking()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                startForeground(NOTIFICATION_ID, buildNotification("正在后台记录轨迹…"))
+                startTracking()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startTracking() {
+        if (!hasLocationPermission()) {
+            TrackingBus.update { it.copy(isRecording = false, lastStatusText = "缺少定位权限") }
+            stopSelf()
+            return
+        }
+
+        scope.launch {
+            val app = application as FogTraceApp
+            val maxSeg = app.database.trackDao().maxSegmentId() ?: 0L
+            filter = TrackFilter(initialSegmentId = maxSeg + 1L)
+        }
+
+        try {
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    3_000L,
+                    3f,
+                    this,
+                    Looper.getMainLooper(),
+                )
+            }
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    10_000L,
+                    15f,
+                    this,
+                    Looper.getMainLooper(),
+                )
+            }
+            TrackingBus.update { it.copy(isRecording = true, lastStatusText = "等待定位信号…") }
+        } catch (e: SecurityException) {
+            TrackingBus.update { it.copy(isRecording = false, lastStatusText = "定位权限异常") }
+            stopSelf()
+        }
+    }
+
+    private fun stopTracking() {
+        runCatching { locationManager.removeUpdates(this) }
+        val app = application as FogTraceApp
+        scope.launch { app.fogEngine.saveDirtyToDisk() }
+        TrackingBus.update { it.copy(isRecording = false, lastStatusText = "已停止记录") }
+    }
+
+    override fun onLocationChanged(location: Location) {
+        val raw = RawFix(
+            lat = location.latitude,
+            lng = location.longitude,
+            accuracyMeters = location.accuracy,
+            timestampMs = location.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            altitudeMeters = location.altitude,
+            speedMps = location.speed,
+        )
+
+        val decision = filter.process(raw)
+        when (decision) {
+            is FilterDecision.Reject -> {
+                TrackingBus.update {
+                    it.copy(
+                        rejectedCount = it.rejectedCount + 1,
+                        lastStatusText = "已过滤异常点 (${decision.reason})",
+                    )
+                }
+            }
+            is FilterDecision.Accept -> {
+                val app = application as FogTraceApp
+                scope.launch {
+                    val prev = decision.connectFrom
+                    if (prev != null) {
+                        app.fogEngine.stampSegment(prev.lat, prev.lng, raw.lat, raw.lng)
+                    } else {
+                        app.fogEngine.stampPoint(raw.lat, raw.lng)
+                    }
+                    app.database.trackDao().insert(
+                        TrackPointEntity(
+                            segmentId = decision.segmentId,
+                            timestampMs = raw.timestampMs,
+                            lat = raw.lat,
+                            lng = raw.lng,
+                            accuracyMeters = raw.accuracyMeters,
+                            altitudeMeters = raw.altitudeMeters,
+                            speedMps = raw.speedMps,
+                        ),
+                    )
+                    if (++flushCounter % 10 == 0) {
+                        app.fogEngine.saveDirtyToDisk()
+                    }
+                }
+                TrackingBus.update {
+                    it.copy(
+                        isRecording = true,
+                        lastLat = raw.lat,
+                        lastLng = raw.lng,
+                        lastAccuracyMeters = raw.accuracyMeters,
+                        acceptedCount = it.acceptedCount + 1,
+                        lastStatusText = if (decision.brokeSegment) "检测到跳点，已断段重锚" else "记录中 · 精度 ${raw.accuracyMeters.toInt()}m",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "轨迹记录",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("迹雾正在记录足迹")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .build()
+    }
+
+    override fun onDestroy() {
+        stopTracking()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "fogtrace_tracking"
+        private const val NOTIFICATION_ID = 1001
+        const val ACTION_START = "app.fogtrace.ACTION_START"
+        const val ACTION_STOP = "app.fogtrace.ACTION_STOP"
+
+        fun start(context: Context) {
+            val intent = Intent(context, TrackingService::class.java).setAction(ACTION_START)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, TrackingService::class.java).setAction(ACTION_STOP)
+            context.startService(intent)
+        }
+    }
+}
