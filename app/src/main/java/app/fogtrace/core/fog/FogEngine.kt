@@ -38,6 +38,46 @@ class FogEngine(private val storageDir: File) {
 
     fun tileCount(): Int = tiles.size
 
+    fun allTileKeys(): List<Long> = tiles.keys.toList()
+
+    /**
+     * Merge a decoded legacy FoW / FGB1 tile (8192x8192 cells per z9 tile) into FogEngine (4096x4096).
+     * Returns number of newly explored cells added.
+     */
+    fun mergeLegacyTile(legacy: app.fogtrace.core.fog.legacy.TileBits): Int {
+        val tx = legacy.tileId % WebMercator.TILES_PER_AXIS
+        val ty = legacy.tileId / WebMercator.TILES_PER_AXIS
+        if (tx !in 0 until WebMercator.TILES_PER_AXIS || ty !in 0 until WebMercator.TILES_PER_AXIS) {
+            return 0
+        }
+        val tile = tiles.computeIfAbsent(WebMercator.tileKey(tx, ty)) { FogTile(tx, ty) }
+        var added = 0
+        for ((blockIdx, block) in legacy.blocks) {
+            val bx = blockIdx % 128
+            val by = blockIdx / 128
+            val baseX = bx * 64
+            val baseY = by * 64
+            val bmp = block.bitmap
+            for (py in 0 until 64) {
+                val rowOff = py * 8
+                val localY = (baseY + py) ushr 1
+                for (byteCol in 0 until 8) {
+                    val b = bmp[rowOff + byteCol].toInt() and 0xFF
+                    if (b == 0) continue
+                    val pxBase = byteCol * 8
+                    for (bit in 0 until 8) {
+                        if ((b and (1 shl (7 - bit))) != 0) {
+                            val localX = (baseX + pxBase + bit) ushr 1
+                            if (tile.setCell(localX, localY)) added++
+                        }
+                    }
+                }
+            }
+        }
+        if (added > 0) bumpVersion()
+        return added
+    }
+
     fun totalExploredCells(): Long = tiles.values.sumOf { it.exploredCells.toLong() }
 
     /** Latitude-weighted explored area in km² (accurate, not naive cells * 64). */

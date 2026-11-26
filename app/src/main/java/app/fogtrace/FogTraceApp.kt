@@ -3,6 +3,8 @@ package app.fogtrace
 import android.app.Application
 import app.fogtrace.core.database.FogTraceDatabase
 import app.fogtrace.core.fog.FogEngine
+import app.fogtrace.core.fog.FogImporter
+import app.fogtrace.core.geo.GeoIndex
 import app.fogtrace.feature.map.FogTileServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,12 @@ class FogTraceApp : Application() {
     lateinit var fogEngine: FogEngine
         private set
 
+    lateinit var fogImporter: FogImporter
+        private set
+
+    lateinit var geoIndex: GeoIndex
+        private set
+
     lateinit var tileServer: FogTileServer
         private set
 
@@ -28,6 +36,8 @@ class FogTraceApp : Application() {
         MapLibre.getInstance(this)
         database = FogTraceDatabase.get(this)
         fogEngine = FogEngine(File(filesDir, "fog_tiles"))
+        fogImporter = FogImporter(fogEngine)
+        geoIndex = GeoIndex(this)
         tileServer = FogTileServer(fogEngine)
         tileServer.start()
 

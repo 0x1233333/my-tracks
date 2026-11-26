@@ -23,6 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.fogtrace.feature.map.MapScreen
+import app.fogtrace.feature.passport.PassportScreen
+import app.fogtrace.feature.settings.SettingsScreen
+import app.fogtrace.feature.timeline.TimelineScreen
 
 private enum class RootTab(val label: String, val icon: ImageVector) {
     MAP("地图", Icons.Filled.Map),
@@ -56,9 +59,9 @@ fun FogTraceRoot() {
         ) {
             when (currentTab) {
                 RootTab.MAP -> MapScreen()
-                RootTab.TIMELINE -> PlaceholderScreen("时间轴（Phase 3 即将接入）")
-                RootTab.PASSPORT -> PlaceholderScreen("护照与探索统计（Phase 3 即将接入）")
-                RootTab.SETTINGS -> PlaceholderScreen("导入导出与云同步设置（Phase 2 & 4 即将接入）")
+                RootTab.TIMELINE -> TimelineScreen()
+                RootTab.PASSPORT -> PassportScreen()
+                RootTab.SETTINGS -> SettingsScreen()
             }
         }
     }
