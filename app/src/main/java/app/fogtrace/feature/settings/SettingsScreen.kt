@@ -106,8 +106,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     value = fogAlpha,
                     onValueChange = { v ->
                         fogAlpha = v
-                        val a = (v * 255).toInt().coerceIn(40, 245)
-                        app.fogEngine.fogColorArgb = (a shl 24) or 0x0010141C
+                        app.fogEngine.setFogAlpha(v)
                     },
                     valueRange = 0.25f..0.95f,
                 )

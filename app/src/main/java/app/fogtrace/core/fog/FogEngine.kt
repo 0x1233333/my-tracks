@@ -33,6 +33,15 @@ class FogEngine(private val storageDir: File) {
     @Volatile
     var fogColorArgb: Int = DEFAULT_FOG_ARGB
 
+    fun setFogAlpha(alphaFraction: Float) {
+        val a = (alphaFraction * 255f).roundToInt().coerceIn(40, 245)
+        val newColor = (a shl 24) or (fogColorArgb and 0x00FFFFFF)
+        if (newColor != fogColorArgb) {
+            fogColorArgb = newColor
+            bumpVersion()
+        }
+    }
+
     private var cachedSolidFogArgb: Int = 0
     private var cachedSolidFogPng: ByteArray? = null
 
@@ -204,13 +213,34 @@ class FogEngine(private val storageDir: File) {
         y: Int,
         fogArgb: Int,
     ): ByteArray {
+        val pixels = renderHighZoomPixels(tile, shift, x, y, fogArgb)
+        return encodePng(pixels)
+    }
+
+    internal fun renderHighZoomPixels(
+        tile: FogTile,
+        shift: Int,
+        x: Int,
+        y: Int,
+        fogArgb: Int,
+    ): IntArray {
+        val pixels = IntArray(TILE_PX * TILE_PX)
+        if (shift >= 12) {
+            // Deeper than 1 global cell per tile (z >= 21): entire tile maps to a single cell
+            val extra = shift - 12
+            val cx = ((x ushr extra) and 4095)
+            val cy = ((y ushr extra) and 4095)
+            val color = if (tile.isCellExplored(cx, cy)) 0 else fogArgb
+            pixels.fill(color)
+            return pixels
+        }
+
         val subX = x and ((1 shl shift) - 1)
         val subY = y and ((1 shl shift) - 1)
         val cellSpan = WebMercator.CELLS_PER_TILE ushr shift
         val startX = subX * cellSpan
         val startY = subY * cellSpan
 
-        val pixels = IntArray(TILE_PX * TILE_PX)
         if (cellSpan >= TILE_PX) {
             val step = cellSpan / TILE_PX
             for (py in 0 until TILE_PX) {
@@ -227,7 +257,7 @@ class FogEngine(private val storageDir: File) {
                 }
             }
         } else {
-            // Zoomed in deeper than 1 cell per pixel (z >= 14)
+            // Zoomed in deeper than 1 cell per pixel (z = 14..20)
             val pxPerCell = TILE_PX.toDouble() / cellSpan
             for (py in 0 until TILE_PX) {
                 val cy = (startY + (py / pxPerCell).toInt()).coerceAtMost(4095)
@@ -238,10 +268,13 @@ class FogEngine(private val storageDir: File) {
                 }
             }
         }
-        return encodePng(pixels)
+        return pixels
     }
 
-    private fun renderLowZoomTile(tx0: Int, ty0: Int, span: Int, fogArgb: Int): ByteArray {
+    private fun renderLowZoomTile(tx0: Int, ty0: Int, span: Int, fogArgb: Int): ByteArray =
+        encodePng(renderLowZoomPixels(tx0, ty0, span, fogArgb))
+
+    internal fun renderLowZoomPixels(tx0: Int, ty0: Int, span: Int, fogArgb: Int): IntArray {
         val pixels = IntArray(TILE_PX * TILE_PX) { fogArgb }
         val totalCells = span.toLong() * WebMercator.CELLS_PER_TILE
         val cellsPerPx = totalCells.toDouble() / TILE_PX
@@ -278,7 +311,7 @@ class FogEngine(private val storageDir: File) {
                 }
             }
         }
-        return encodePng(pixels)
+        return pixels
     }
 
     @Synchronized

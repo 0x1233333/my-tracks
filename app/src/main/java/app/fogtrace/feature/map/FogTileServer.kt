@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FogTileServer(private val fogEngine: FogEngine) {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
-    private val pool = Executors.newFixedThreadPool(4)
+    private val pool = Executors.newFixedThreadPool(8)
 
     var port: Int = 0
         private set
