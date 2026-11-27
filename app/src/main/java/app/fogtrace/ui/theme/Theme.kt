@@ -1,32 +1,47 @@
 package app.fogtrace.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF60A5FA),
-    secondary = Color(0xFF34D399),
-    background = Color(0xFF0D1117),
-    surface = Color(0xFF161B22),
-    onBackground = Color(0xFFF0F6FC),
-    onSurface = Color(0xFFF0F6FC),
+val AccentCyan = Color(0xFF38BDF8)
+val AccentBlue = Color(0xFF0284C7)
+val AccentEmerald = Color(0xFF10B981)
+val RecordCoral = Color(0xFFF43F5E)
+
+private val ExplorerDarkColors = darkColorScheme(
+    primary = AccentCyan,
+    onPrimary = Color(0xFF04131E),
+    secondary = AccentEmerald,
+    onSecondary = Color(0xFF031912),
+    error = RecordCoral,
+    onError = Color.White,
+    background = Color(0xFF090D14),
+    onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF121824),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF1C2433),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF2A3548),
 )
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF2563EB),
+private val ExplorerLightColors = lightColorScheme(
+    primary = AccentBlue,
+    onPrimary = Color.White,
     secondary = Color(0xFF059669),
-    background = Color(0xFFF8FAFC),
-    surface = Color(0xFFFFFFFF),
+    onSecondary = Color.White,
+    error = Color(0xFFE11D48),
+    onError = Color.White,
+    background = Color(0xFFF1F5F9),
     onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1),
 )
 
 @Composable
@@ -34,16 +49,8 @@ fun FogTraceTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val colors = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && darkTheme -> dynamicDarkColorScheme(context)
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !darkTheme -> dynamicLightColorScheme(context)
-        darkTheme -> DarkColors
-        else -> LightColors
-    }
-
     MaterialTheme(
-        colorScheme = colors,
+        colorScheme = if (darkTheme) ExplorerDarkColors else ExplorerLightColors,
         content = content,
     )
 }

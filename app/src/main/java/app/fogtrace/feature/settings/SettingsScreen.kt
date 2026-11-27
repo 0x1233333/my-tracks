@@ -65,10 +65,11 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
     Column(
         modifier = modifier
-            .fillMaxSize()
-            .statusBarsPadding()
+            .fillMaxWidth()
+            .fillMaxHeight(0.85f)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("设置", style = MaterialTheme.typography.headlineMedium)
