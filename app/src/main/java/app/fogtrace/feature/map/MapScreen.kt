@@ -51,15 +51,23 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
 import kotlin.math.sqrt
 
 private const val FOG_SOURCE_ID = "fogtrace-fog-source"
 private const val FOG_LAYER_ID = "fogtrace-fog-layer"
+private const val TRACK_SOURCE_ID = "fogtrace-track-source"
+private const val TRACK_LAYER_ID = "fogtrace-track-layer"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,6 +83,7 @@ fun MapScreen(
 
     val tracking by TrackingBus.state.collectAsState()
     val fogVersion by app.fogEngine.version.collectAsState()
+    val recentPoints by app.database.trackDao().observeRecent(3000).collectAsState(initial = emptyList())
 
     var basemap by remember { mutableStateOf(BasemapStyle.LIBERTY_LIGHT) }
     var fogVisible by remember { mutableStateOf(true) }
@@ -128,11 +137,45 @@ fun MapScreen(
         style.addLayer(layer)
     }
 
+    fun buildTrackGeoJson(points: List<app.fogtrace.core.database.TrackPointEntity>): FeatureCollection {
+        if (points.isEmpty()) return FeatureCollection.fromFeatures(emptyList())
+        // Group strictly by segmentId so disconnected / jump-broken segments NEVER connect with a straight line!
+        val features = points
+            .groupBy { it.segmentId }
+            .values
+            .mapNotNull { seg ->
+                val ordered = seg.sortedBy { it.timestampMs }
+                if (ordered.size < 2) return@mapNotNull null
+                val coords = ordered.map { Point.fromLngLat(it.lng, it.lat) }
+                Feature.fromGeometry(LineString.fromLngLats(coords))
+            }
+        return FeatureCollection.fromFeatures(features)
+    }
+
+    fun applyTrackLayer(style: Style, points: List<app.fogtrace.core.database.TrackPointEntity>) {
+        val fc = buildTrackGeoJson(points)
+        val existing = style.getSourceAs<GeoJsonSource>(TRACK_SOURCE_ID)
+        if (existing != null) {
+            existing.setGeoJson(fc)
+        } else {
+            style.addSource(GeoJsonSource(TRACK_SOURCE_ID, fc))
+            style.addLayer(
+                LineLayer(TRACK_LAYER_ID, TRACK_SOURCE_ID).withProperties(
+                    PropertyFactory.lineColor("#38BDF8"),
+                    PropertyFactory.lineWidth(3.5f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                ),
+            )
+        }
+    }
+
     fun loadBasemap(map: MapLibreMap, target: BasemapStyle) {
         val builder = target.styleUri?.let { Style.Builder().fromUri(it) }
             ?: Style.Builder().fromJson(target.toStyleJson()!!)
         map.setStyle(builder) { style ->
             applyFogLayer(style, app.fogEngine.version.value, fogVisible)
+            applyTrackLayer(style, recentPoints)
         }
     }
 
@@ -140,6 +183,13 @@ fun MapScreen(
         val style = mapRef?.style ?: return@LaunchedEffect
         if (style.isFullyLoaded) {
             applyFogLayer(style, fogVersion, fogVisible)
+        }
+    }
+
+    LaunchedEffect(recentPoints, mapRef) {
+        val style = mapRef?.style ?: return@LaunchedEffect
+        if (style.isFullyLoaded) {
+            applyTrackLayer(style, recentPoints)
         }
     }
 
