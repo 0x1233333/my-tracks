@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FogTrace"
+rootProject.name = "MyTracks"
 include(":app")
