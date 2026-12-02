@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Visibility
@@ -51,6 +52,7 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
@@ -68,6 +70,9 @@ private const val FOG_SOURCE_ID = "fogtrace-fog-source"
 private const val FOG_LAYER_ID = "fogtrace-fog-layer"
 private const val TRACK_SOURCE_ID = "fogtrace-track-source"
 private const val TRACK_LAYER_ID = "fogtrace-track-layer"
+private const val USER_DOT_SOURCE_ID = "fogtrace-user-dot-source"
+private const val USER_DOT_HALO_LAYER_ID = "fogtrace-user-dot-halo"
+private const val USER_DOT_CORE_LAYER_ID = "fogtrace-user-dot-core"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,8 +103,27 @@ fun MapScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
-        if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+        val ok = granted[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            granted[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (ok) {
+            TrackingService.fetchLastKnownLocation(context)?.let { loc ->
+                TrackingBus.update {
+                    it.copy(lastLat = loc.latitude, lastLng = loc.longitude, lastAccuracyMeters = loc.accuracy)
+                }
+                mapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loc.latitude, loc.longitude), 15.5))
+            }
             TrackingService.start(context)
+        }
+    }
+
+    // Seed last-known location immediately on map open if permission already granted
+    LaunchedEffect(Unit) {
+        TrackingService.fetchLastKnownLocation(context)?.let { loc ->
+            TrackingBus.update {
+                if (it.lastLat == null) {
+                    it.copy(lastLat = loc.latitude, lastLng = loc.longitude, lastAccuracyMeters = loc.accuracy)
+                } else it
+            }
         }
     }
 
@@ -170,12 +194,40 @@ fun MapScreen(
         }
     }
 
+    fun applyUserDotLayer(style: Style, lat: Double?, lng: Double?) {
+        val fc = if (lat != null && lng != null) {
+            FeatureCollection.fromFeature(Feature.fromGeometry(Point.fromLngLat(lng, lat)))
+        } else {
+            FeatureCollection.fromFeatures(emptyList())
+        }
+        val existing = style.getSourceAs<GeoJsonSource>(USER_DOT_SOURCE_ID)
+        if (existing != null) {
+            existing.setGeoJson(fc)
+        } else {
+            style.addSource(GeoJsonSource(USER_DOT_SOURCE_ID, fc))
+            style.addLayer(
+                CircleLayer(USER_DOT_HALO_LAYER_ID, USER_DOT_SOURCE_ID).withProperties(
+                    PropertyFactory.circleRadius(10f),
+                    PropertyFactory.circleColor("#FFFFFF"),
+                    PropertyFactory.circleOpacity(0.95f),
+                ),
+            )
+            style.addLayer(
+                CircleLayer(USER_DOT_CORE_LAYER_ID, USER_DOT_SOURCE_ID).withProperties(
+                    PropertyFactory.circleRadius(6.5f),
+                    PropertyFactory.circleColor("#0EA5E9"),
+                ),
+            )
+        }
+    }
+
     fun loadBasemap(map: MapLibreMap, target: BasemapStyle) {
         val builder = target.styleUri?.let { Style.Builder().fromUri(it) }
             ?: Style.Builder().fromJson(target.toStyleJson()!!)
         map.setStyle(builder) { style ->
             applyFogLayer(style, app.fogEngine.version.value, fogVisible)
             applyTrackLayer(style, recentPoints)
+            applyUserDotLayer(style, tracking.lastLat, tracking.lastLng)
         }
     }
 
@@ -190,6 +242,13 @@ fun MapScreen(
         val style = mapRef?.style ?: return@LaunchedEffect
         if (style.isFullyLoaded) {
             applyTrackLayer(style, recentPoints)
+        }
+    }
+
+    LaunchedEffect(tracking.lastLat, tracking.lastLng, mapRef) {
+        val style = mapRef?.style ?: return@LaunchedEffect
+        if (style.isFullyLoaded) {
+            applyUserDotLayer(style, tracking.lastLat, tracking.lastLng)
         }
     }
 
@@ -302,9 +361,32 @@ fun MapScreen(
                 )
                 IconButton(
                     onClick = {
-                        val lat = tracking.lastLat ?: return@IconButton
-                        val lng = tracking.lastLng ?: return@IconButton
-                        mapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lng), 15.5))
+                        val hasPerm = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                        ) == PackageManager.PERMISSION_GRANTED ||
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ) == PackageManager.PERMISSION_GRANTED
+                        if (!hasPerm) {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ),
+                            )
+                            return@IconButton
+                        }
+                        val fresh = TrackingService.fetchLastKnownLocation(context)
+                        val lat = tracking.lastLat ?: fresh?.latitude
+                        val lng = tracking.lastLng ?: fresh?.longitude
+                        if (lat != null && lng != null) {
+                            TrackingBus.update { it.copy(lastLat = lat, lastLng = lng) }
+                            mapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lng), 15.5))
+                        } else if (!tracking.isRecording) {
+                            TrackingService.start(context)
+                        }
                     },
                     modifier = Modifier.size(44.dp),
                 ) {
@@ -313,20 +395,27 @@ fun MapScreen(
             }
         }
 
-        // Bottom Floating Dock: [Timeline]   (( REC ))   [Settings]
+        // Bottom Floating Dock: [Passport] [Timeline]  (( REC ))  [Settings]
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            GlassCircleButton(
+                icon = Icons.Filled.Public,
+                contentDescription = "护照",
+                onClick = onOpenPassport,
+                size = 48.dp,
+            )
+
             GlassCircleButton(
                 icon = Icons.Filled.Timeline,
                 contentDescription = "时间轴",
                 onClick = onOpenTimeline,
-                size = 50.dp,
+                size = 48.dp,
             )
 
             RecordPulseButton(
@@ -335,11 +424,15 @@ fun MapScreen(
                     if (tracking.isRecording) {
                         TrackingService.stop(context)
                     } else {
-                        val hasFine = ContextCompat.checkSelfPermission(
+                        val hasPerm = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.ACCESS_FINE_LOCATION,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasFine) {
+                        ) == PackageManager.PERMISSION_GRANTED ||
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPerm) {
                             TrackingService.start(context)
                         } else {
                             permissionLauncher.launch(
@@ -357,7 +450,7 @@ fun MapScreen(
                 icon = Icons.Filled.Settings,
                 contentDescription = "设置",
                 onClick = onOpenSettings,
-                size = 50.dp,
+                size = 48.dp,
             )
         }
     }

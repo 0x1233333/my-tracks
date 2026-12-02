@@ -75,6 +75,32 @@ class TrackingService : Service(), LocationListener {
         }
 
         try {
+            // 1) Immediately seed with best last-known location so UI & recenter respond instantly
+            fetchLastKnownLocation(this)?.let { last ->
+                TrackingBus.update {
+                    it.copy(
+                        lastLat = last.latitude,
+                        lastLng = last.longitude,
+                        lastAccuracyMeters = last.accuracy,
+                        lastStatusText = "已获取初始位置 · 精度 ${last.accuracy.toInt()}m",
+                    )
+                }
+            }
+
+            // 2) Register GPS, Network, and (API 31+) FUSED_PROVIDER for reliable indoor + outdoor fixes
+            var anyProvider = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER)
+            ) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.FUSED_PROVIDER,
+                    3_000L,
+                    2f,
+                    this,
+                    Looper.getMainLooper(),
+                )
+                anyProvider = true
+            }
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
@@ -83,17 +109,24 @@ class TrackingService : Service(), LocationListener {
                     this,
                     Looper.getMainLooper(),
                 )
+                anyProvider = true
             }
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
-                    10_000L,
-                    15f,
+                    5_000L,
+                    5f,
                     this,
                     Looper.getMainLooper(),
                 )
+                anyProvider = true
             }
-            TrackingBus.update { it.copy(isRecording = true, lastStatusText = "等待定位信号…") }
+            TrackingBus.update {
+                it.copy(
+                    isRecording = true,
+                    lastStatusText = if (anyProvider) "定位中…" else "请开启系统位置服务(GPS)",
+                )
+            }
         } catch (e: SecurityException) {
             TrackingBus.update { it.copy(isRecording = false, lastStatusText = "定位权限异常") }
             stopSelf()
@@ -120,10 +153,14 @@ class TrackingService : Service(), LocationListener {
         val decision = filter.process(raw)
         when (decision) {
             is FilterDecision.Reject -> {
+                // Still update lastLat/lastLng for the blue dot & recenter button
                 TrackingBus.update {
                     it.copy(
+                        lastLat = raw.lat,
+                        lastLng = raw.lng,
+                        lastAccuracyMeters = raw.accuracyMeters,
                         rejectedCount = it.rejectedCount + 1,
-                        lastStatusText = "已过滤异常点 (${decision.reason})",
+                        lastStatusText = "精度 ${raw.accuracyMeters.toInt()}m (${decision.reason})",
                     )
                 }
             }
@@ -167,6 +204,8 @@ class TrackingService : Service(), LocationListener {
 
     private fun hasLocationPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
     private fun createNotificationChannel() {
@@ -219,6 +258,28 @@ class TrackingService : Service(), LocationListener {
         fun stop(context: Context) {
             val intent = Intent(context, TrackingService::class.java).setAction(ACTION_STOP)
             context.startService(intent)
+        }
+
+        @Suppress("MissingPermission")
+        fun fetchLastKnownLocation(context: Context): Location? {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!fine && !coarse) return null
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+                add(LocationManager.GPS_PROVIDER)
+                add(LocationManager.NETWORK_PROVIDER)
+                add(LocationManager.PASSIVE_PROVIDER)
+            }
+            var best: Location? = null
+            for (p in providers) {
+                val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+                if (best == null || loc.time > best.time) best = loc
+            }
+            return best
         }
     }
 }

@@ -37,7 +37,7 @@ sealed interface FilterDecision {
  */
 class TrackFilter(
     initialSegmentId: Long = 1L,
-    private val maxAccuracyMeters: Float = 50f,
+    private val maxAccuracyMeters: Float = 100f,
     private val maxSpeedKmh: Double = 300.0,
     private val maxGapMs: Long = 5 * 60 * 1000L,
     private val minMoveMeters: Double = 4.0,

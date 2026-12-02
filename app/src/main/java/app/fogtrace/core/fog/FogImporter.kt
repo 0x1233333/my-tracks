@@ -2,6 +2,7 @@ package app.fogtrace.core.fog
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import app.fogtrace.core.fog.legacy.FogBitmapFormat
 import app.fogtrace.core.fog.legacy.FowFormat
 import java.io.InputStream
@@ -84,5 +85,58 @@ class FogImporter(private val fogEngine: FogEngine) {
         val result = importBytes(displayName.ifBlank { uri.lastPathSegment ?: "" }, bytes)
         fogEngine.saveDirtyToDisk()
         return result
+    }
+
+    /**
+     * Recursively scan a SAF folder (e.g. Fog of World `Sync/` or legacy `fog/` directory)
+     * and batch-import all FoW tiles, `.fgb` tiles, and `.zip` archives.
+     */
+    fun importDocumentTree(
+        context: Context,
+        treeUri: Uri,
+        onProgress: ((scanned: Int, imported: Int) -> Unit)? = null,
+    ): ImportResult {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        var scanned = 0
+        var imported = 0
+        var cells = 0L
+        var errors = 0
+
+        fun walk(parentDocId: String) {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0)
+                    val name = cursor.getString(1) ?: ""
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        walk(docId)
+                    } else {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val bytes = context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                        if (bytes != null) {
+                            val sub = importBytes(name, bytes)
+                            scanned += sub.filesScanned
+                            imported += sub.tilesImported
+                            cells += sub.cellsAdded
+                            errors += sub.errors
+                        } else {
+                            scanned++
+                            errors++
+                        }
+                        onProgress?.invoke(scanned, imported)
+                    }
+                }
+            }
+        }
+
+        walk(rootDocId)
+        fogEngine.saveDirtyToDisk()
+        return ImportResult(scanned, imported, cells, errors)
     }
 }

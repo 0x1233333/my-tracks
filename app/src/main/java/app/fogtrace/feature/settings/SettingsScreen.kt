@@ -39,6 +39,26 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
     var fogAlpha by remember { mutableFloatStateOf(((app.fogEngine.fogColorArgb ushr 24) and 0xFF) / 255f) }
 
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        isImporting = true
+        importStatus = "正在扫描文件夹…"
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                app.fogImporter.importDocumentTree(context, treeUri) { scanned, imported ->
+                    if (scanned % 10 == 0) {
+                        importStatus = "已扫描 $scanned 个文件，导入 $imported 张瓦片…"
+                    }
+                }
+            }
+            isImporting = false
+            importStatus = "批量导入完成：${res.tilesImported} 张瓦片，新增 ${res.cellsAdded} 格" +
+                if (res.errors > 0) "（跳过 ${res.errors} 个非瓦片文件）" else ""
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -86,11 +106,19 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
-                    onClick = { filePicker.launch(arrayOf("*/*")) },
-                    enabled = !isImporting,
-                ) {
-                    Text(if (isImporting) "正在导入…" else "选择 FoW / .fgb / .zip 文件")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { folderPicker.launch(null) },
+                        enabled = !isImporting,
+                    ) {
+                        Text(if (isImporting) "正在导入…" else "选择文件夹批量导入")
+                    }
+                    OutlinedButton(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        enabled = !isImporting,
+                    ) {
+                        Text("选择单文件/.zip")
+                    }
                 }
             }
         }

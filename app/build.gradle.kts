@@ -13,8 +13,8 @@ android {
         applicationId = "app.fogtrace"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-alpha1"
+        versionCode = 2
+        versionName = "1.0.0-alpha2"
     }
 
     buildFeatures {
