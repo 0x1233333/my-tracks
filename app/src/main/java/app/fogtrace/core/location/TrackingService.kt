@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -16,6 +17,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.fogtrace.FogTraceApp
 import app.fogtrace.MainActivity
@@ -54,7 +56,29 @@ class TrackingService : Service(), LocationListener {
                 return START_NOT_STICKY
             }
             else -> {
-                startForeground(NOTIFICATION_ID, buildNotification("正在后台记录轨迹…"))
+                if (!hasLocationPermission()) {
+                    TrackingBus.update { it.copy(isRecording = false, lastStatusText = "请先授予位置权限") }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val startedFgs = runCatching {
+                    val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                    } else {
+                        0
+                    }
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIFICATION_ID,
+                        buildNotification("正在后台记录轨迹…"),
+                        fgsType,
+                    )
+                }.isSuccess
+                if (!startedFgs) {
+                    TrackingBus.update { it.copy(isRecording = false, lastStatusText = "前台服务启动受限，请检查定位/通知权限") }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startTracking()
             }
         }
