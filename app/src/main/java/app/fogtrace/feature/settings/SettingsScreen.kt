@@ -28,7 +28,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fogtrace_prefs", Context.MODE_PRIVATE) }
 
-    var importStatus by remember { mutableStateOf("支持世界迷雾（FoW）备份、旧版 .fgb 或 .zip 压缩包") }
+    var importStatus by remember { mutableStateOf("一键导入老程序全部轨迹（fogtimeline.db）、迷雾瓦片（.fgb）、世界迷雾 Sync/ 或 .zip") }
     var isImporting by remember { mutableStateOf(false) }
 
     var webDavUrl by remember { mutableStateOf(prefs.getString("webdav_url", "") ?: "") }
@@ -47,15 +47,14 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         importStatus = "正在扫描文件夹…"
         scope.launch {
             val res = withContext(Dispatchers.IO) {
-                app.fogImporter.importDocumentTree(context, treeUri) { scanned, imported ->
+                app.fogImporter.importDocumentTree(context, treeUri, app.database.trackDao()) { scanned, imported ->
                     if (scanned % 10 == 0) {
                         importStatus = "已扫描 $scanned 个文件，导入 $imported 张瓦片…"
                     }
                 }
             }
             isImporting = false
-            importStatus = "批量导入完成：${res.tilesImported} 张瓦片，新增 ${res.cellsAdded} 格" +
-                if (res.errors > 0) "（跳过 ${res.errors} 个非瓦片文件）" else ""
+            importStatus = "导入完成：${res.tilesImported} 张迷雾瓦片、${res.tracksImported} 个历史轨迹点，新增 ${res.cellsAdded} 格"
         }
     }
 
@@ -67,19 +66,18 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         importStatus = "正在导入 ${uris.size} 个文件…"
         scope.launch {
             var totalTiles = 0
+            var totalTracks = 0
             var totalCells = 0L
-            var totalErrors = 0
             withContext(Dispatchers.IO) {
                 for (uri in uris) {
-                    val res = app.fogImporter.importUri(context, uri)
+                    val res = app.fogImporter.importUri(context, uri, trackDao = app.database.trackDao())
                     totalTiles += res.tilesImported
+                    totalTracks += res.tracksImported
                     totalCells += res.cellsAdded
-                    totalErrors += res.errors
                 }
             }
             isImporting = false
-            importStatus = "导入完成：$totalTiles 张瓦片，新增 $totalCells 格" +
-                if (totalErrors > 0) "（跳过 $totalErrors 个无效文件）" else ""
+            importStatus = "导入完成：$totalTiles 张瓦片、$totalTracks 个历史轨迹点，新增 $totalCells 格"
         }
     }
 

@@ -111,39 +111,45 @@ class TrackingService : Service(), LocationListener {
                 }
             }
 
-            // 2) Register GPS, Network, and (API 31+) FUSED_PROVIDER for reliable indoor + outdoor fixes
+            // 2) Register GPS, Network, and (API 31+) FUSED_PROVIDER safely (each guarded against OEM quirks)
             var anyProvider = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER)
-            ) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.FUSED_PROVIDER,
-                    3_000L,
-                    2f,
-                    this,
-                    Looper.getMainLooper(),
-                )
-                anyProvider = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    if (locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+                        locationManager.requestLocationUpdates(
+                            LocationManager.FUSED_PROVIDER,
+                            3_000L,
+                            2f,
+                            this,
+                            Looper.getMainLooper(),
+                        )
+                        anyProvider = true
+                    }
+                }
             }
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    3_000L,
-                    3f,
-                    this,
-                    Looper.getMainLooper(),
-                )
-                anyProvider = true
+            runCatching {
+                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        3_000L,
+                        3f,
+                        this,
+                        Looper.getMainLooper(),
+                    )
+                    anyProvider = true
+                }
             }
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    5_000L,
-                    5f,
-                    this,
-                    Looper.getMainLooper(),
-                )
-                anyProvider = true
+            runCatching {
+                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        5_000L,
+                        5f,
+                        this,
+                        Looper.getMainLooper(),
+                    )
+                    anyProvider = true
+                }
             }
             TrackingBus.update {
                 it.copy(
@@ -151,8 +157,8 @@ class TrackingService : Service(), LocationListener {
                     lastStatusText = if (anyProvider) "定位中…" else "请开启系统位置服务(GPS)",
                 )
             }
-        } catch (e: SecurityException) {
-            TrackingBus.update { it.copy(isRecording = false, lastStatusText = "定位权限异常") }
+        } catch (e: Throwable) {
+            TrackingBus.update { it.copy(isRecording = false, lastStatusText = "定位启动失败: ${e.javaClass.simpleName}") }
             stopSelf()
         }
     }
@@ -275,8 +281,14 @@ class TrackingService : Service(), LocationListener {
         const val ACTION_STOP = "app.fogtrace.ACTION_STOP"
 
         fun start(context: Context) {
-            val intent = Intent(context, TrackingService::class.java).setAction(ACTION_START)
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                val intent = Intent(context, TrackingService::class.java).setAction(ACTION_START)
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure { e ->
+                TrackingBus.update {
+                    it.copy(isRecording = false, lastStatusText = "后台定位受限: ${e.javaClass.simpleName}")
+                }
+            }
         }
 
         fun stop(context: Context) {
